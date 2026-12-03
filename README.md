@@ -37,5 +37,24 @@ Sign in with password `password123` as `consumer@test.local`,
 `provider@test.local` or `admin@test.local`. The consumer's requests are
 seeded at each payment stage: one awaiting provider acceptance, one ready for
 the deposit, and one ready for the balance. Payments use the Test plugin
-(simulate success / failure / cancel); PayPal and MMG stay gated until their
-sandbox credentials are in `functions/.env`.
+(simulate success / failure / cancel); PayPal stays gated until its sandbox
+credentials are in `functions/.env`.
+
+### MMG without MMG credentials
+
+`scripts/mmg-mock/` is a local stand-in for MMG's hosted checkout: it decrypts
+the app's payment request, shows an approval page (test PIN `123456`), and
+sends an encrypted result back to the real `mmgReturn` function, as MMG does.
+It is never deployed.
+
+    npm run test:mmg       # automated: approve, decline, cancel, wrong PIN, forged results
+
+To click through it, run `npm run mmg-mock` in a fourth terminal alongside
+the three above, then pay with MMG as the seeded consumer.
+
+`npm run emulators` generates throwaway keys for the mock into
+`functions/.env.local` (emulator-only, gitignored) the first time; delete
+that file and `scripts/mmg-mock/mock.local` to regenerate. The mock needs
+4096-bit RSA keys: the request the app encrypts is ~230 bytes, more than a
+2048-bit key can hold with RSA-OAEP-SHA256. Check MMG's real key size when
+their credentials arrive.
