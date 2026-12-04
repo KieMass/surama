@@ -24,6 +24,17 @@ import { getOrCreateConversation, sendMessage } from '../../lib/conversations'
 import { createPaymentSession, usePaymentMethods } from '../../lib/payments'
 
 const TWO_DAYS_MS = 2 * 24 * 60 * 60 * 1000
+// Matches PAYMENT_TIMEOUT_MS in functions/payments.js, which decides for
+// real — this only chooses when to offer "Try again".
+const PAYMENT_TIMEOUT_MS = 30 * 60 * 1000
+
+// A payment attempt that's been "processing" long enough that it was
+// almost certainly abandoned (payment page closed without finishing).
+function isPaymentStuck(r) {
+  if (!r.paymentStatus?.endsWith('_pending')) return false
+  const started = r.paymentStartedAt?.toMillis?.()
+  return !started || Date.now() - started >= PAYMENT_TIMEOUT_MS
+}
 
 function formatDate(timestamp) {
   if (!timestamp?.toDate) return ''
@@ -243,14 +254,17 @@ export default function MyRequests() {
   // the provider can mark a job complete before the deposit is paid — then
   // the whole price is due in one payment.
   const renderCompletionPayment = (r) => {
+    const stuck = isPaymentStuck(r)
     const status = r.paymentStatus || 'unpaid'
     if (status === 'paid') {
       return <p className="text-xs font-semibold text-emerald-700 text-center">Paid in full ✅</p>
     }
-    if (status === 'balance_pending' || status === 'full_pending' || status === 'deposit_pending') {
+    if (status.endsWith('_pending') && !stuck) {
       return <p className="text-xs text-purple-500 text-center">Payment processing…</p>
     }
-    const type = status === 'deposit_paid' ? 'balance' : 'full'
+    // A stuck balance attempt rolls back to deposit-paid; anything else
+    // stuck rolls back to unpaid.
+    const type = status === 'deposit_paid' || status === 'balance_pending' ? 'balance' : 'full'
     const amount = type === 'balance' ? r.balanceAmount : r.price
     if (payMethodsLoading) return null
     if (!canPayOnline) {
@@ -269,6 +283,7 @@ export default function MyRequests() {
         >
           {payingId === r.id ? 'Starting…' : `💳 ${type === 'balance' ? 'Pay balance' : 'Pay in full'} (${r.currency} ${amount?.toLocaleString()})`}
         </button>
+        {stuck && <p className="text-[11px] text-gray-500 mt-1 text-center">Your last payment didn’t finish — you can try again.</p>}
         {payError[r.id] && <p className="text-[11px] text-red-500 mt-1 text-center">{payError[r.id]}</p>}
       </div>
     )
@@ -452,11 +467,11 @@ export default function MyRequests() {
                       <div className="flex flex-col items-end gap-1">
                         <button
                           onClick={() => startPayment(r, 'deposit')}
-                          disabled={payingId === r.id || r.paymentStatus === 'deposit_pending'}
+                          disabled={payingId === r.id || (r.paymentStatus === 'deposit_pending' && !isPaymentStuck(r))}
                           className="text-xs font-semibold text-white bg-primary-600 hover:bg-primary-700 px-3 py-2 rounded-lg transition-colors disabled:opacity-50"
                         >
                           {payingId === r.id ? 'Starting…'
-                            : r.paymentStatus === 'deposit_pending' ? 'Deposit processing…'
+                            : r.paymentStatus === 'deposit_pending' ? (isPaymentStuck(r) ? '💳 Try deposit again' : 'Deposit processing…')
                             : `💳 Pay deposit${r.depositAmount != null ? ` (${r.currency} ${r.depositAmount.toLocaleString()})` : ''}`}
                         </button>
                         {payError[r.id] && <p className="text-[11px] text-red-500 max-w-[180px] text-right">{payError[r.id]}</p>}

@@ -84,6 +84,14 @@ const REQUESTS = {
     paymentStatus: 'unpaid',
     completionRequestedAt: FieldValue.serverTimestamp(),
   },
+  // A deposit attempt abandoned two hours ago (see STUCK_PAYMENT below) —
+  // long past the timeout, so the consumer can start a new one.
+  'test-req-stuck': {
+    status: 'accepted',
+    paymentStatus: 'deposit_pending',
+    pendingPaymentId: 'test-pay-stuck',
+    paymentStartedAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+  },
   // Same stage as test-req-balance — the e2e suite pays its balance after raising the
   // commission, to check the job keeps the 10% it was locked at.
   'test-req-locked': {
@@ -134,6 +142,24 @@ async function main() {
       updatedAt: FieldValue.serverTimestamp(),
     })
   }
+
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
+  await db.doc('payments/test-pay-stuck').set({
+    requestId: 'test-req-stuck',
+    consumerId: consumer.uid,
+    providerId: baseRequest.providerId,
+    type: 'deposit',
+    pluginId: 'test',
+    mode: 'sandbox',
+    amount: 5000,
+    currency: 'GYD',
+    commissionPercent: 10,
+    commissionAmount: 500,
+    providerAmount: 4500,
+    status: 'pending',
+    createdAt: twoHoursAgo,
+    updatedAt: twoHoursAgo,
+  })
 
   console.log('Seeded demo-surama emulator. Sign in with password', PASSWORD)
   for (const u of USERS) console.log(`  ${u.role.padEnd(8)} ${u.email}`)

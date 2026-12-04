@@ -70,6 +70,33 @@ await pay('test-req-full', 'full', 'cancelled')
 }
 await signOut(auth)
 
+// ── Timed-out attempts ─────────────────────────────────────────────────────
+await signInAs('consumer')
+{
+  const { data } = await createPaymentSession({ requestId: 'test-req-stuck', type: 'deposit', pluginId: 'test' })
+  check('a deposit stuck past the timeout can be retried', !!data.paymentId)
+  check('the abandoned attempt is marked expired', (await read('payments/test-pay-stuck')).status === 'expired')
+  const req = await read('requests/test-req-stuck')
+  check('the request tracks the new attempt', req.paymentStatus === 'deposit_pending' && req.pendingPaymentId === data.paymentId,
+    `${req.paymentStatus} / ${req.pendingPaymentId}`)
+
+  await expectError('an expired attempt cannot later fail the new one',
+    confirmTestPayment({ paymentId: 'test-pay-stuck', outcome: 'failed' }), 'functions/failed-precondition')
+
+  // The consumer finishes the old checkout after all: that money is real.
+  await confirmTestPayment({ paymentId: 'test-pay-stuck', outcome: 'succeeded' })
+  const late = await read('payments/test-pay-stuck')
+  check('a late success of an expired attempt is recorded', late.status === 'succeeded' && late.lateAfterExpiry === true && !late.needsRefund)
+  check('…and pays the deposit', (await read('requests/test-req-stuck')).paymentStatus === 'deposit_paid')
+
+  // Then the retry succeeds too — the deposit was already paid, so this
+  // one is flagged for a refund rather than counted twice.
+  await confirmTestPayment({ paymentId: data.paymentId, outcome: 'succeeded' })
+  check('a second payment for the same leg is flagged for refund', (await read(`payments/${data.paymentId}`)).needsRefund === true)
+  check('…and does not move the request', (await read('requests/test-req-stuck')).paymentStatus === 'deposit_paid')
+}
+await signOut(auth)
+
 // ── Deposit leg ────────────────────────────────────────────────────────────
 await signInAs('consumer')
 

@@ -2,7 +2,7 @@ const { onRequest } = require('firebase-functions/v2/https')
 const { getFirestore } = require('firebase-admin/firestore')
 const paypal = require('./plugins/paypal')
 const mmg = require('./plugins/mmg')
-const { applyPaymentOutcome } = require('./paymentOutcome')
+const { applyPaymentOutcome, LEG } = require('./paymentOutcome')
 
 // Where the consumer actually lands after a redirect-based plugin
 // resolves — set via functions/.env (see .env.example). Falls back to
@@ -29,7 +29,13 @@ exports.paypalReturn = onRequest(async (req, res) => {
   if (payment.pluginId !== 'paypal' || payment.externalSessionId !== orderId) {
     return redirectToResult(res, 'failed')
   }
-  if (payment.status !== 'pending') {
+  if (payment.status === 'expired') {
+    // The consumer approved after this attempt timed out. Still take the
+    // money if this part of the job is unpaid — but not if they've since
+    // paid it another way, or we'd charge them twice.
+    const req = (await db.doc(`requests/${payment.requestId}`).get()).data() ?? {}
+    if (!LEG[payment.type].from.includes(req.paymentStatus ?? 'unpaid')) return redirectToResult(res, 'failed')
+  } else if (payment.status !== 'pending') {
     // Already resolved — most likely the webhook beat us here. Reflect
     // whatever it decided rather than re-capturing.
     return redirectToResult(res, payment.status === 'succeeded' ? 'succeeded' : 'failed')
@@ -125,7 +131,10 @@ exports.mmgReturn = onRequest(async (req, res) => {
   if (payment.pluginId !== 'mmg' || payment.externalSessionId !== merchantTransactionId) {
     return redirectToResult(res, 'failed')
   }
-  if (payment.status !== 'pending') {
+  // An expired attempt still goes through: by the time MMG calls back the
+  // money has moved, so it must be recorded (applyPaymentOutcome flags it
+  // for a refund if the job was paid another way meanwhile).
+  if (!['pending', 'expired'].includes(payment.status)) {
     return redirectToResult(res, payment.status === 'succeeded' ? 'succeeded' : 'failed')
   }
 

@@ -30,6 +30,18 @@ const SETTING_RANGES = {
 // an open redirect.
 const FUNCTIONS_BASE_URL = `https://${process.env.FUNCTION_REGION || 'us-central1'}-${process.env.GCLOUD_PROJECT}.cloudfunctions.net`
 
+// How long a payment attempt may stay "processing" before the consumer can
+// start a fresh one. Someone who closes the PayPal/MMG page without
+// finishing never sends us a return or cancel, so without this the request
+// would stay pending forever. Long enough for a slow MMG OTP or PayPal
+// login; a late result for the old attempt is still handled (see
+// paymentOutcome.js).
+const PAYMENT_TIMEOUT_MS = 30 * 60 * 1000
+
+// The paymentStatus each leg rolls back to when its attempt doesn't go
+// through (failed, cancelled or timed out).
+const STATUS_BEFORE = { deposit: 'unpaid', balance: 'deposit_paid', full: 'unpaid' }
+
 function roundMoney(n) {
   return Math.round(n * 100) / 100
 }
@@ -95,20 +107,42 @@ exports.createPaymentSession = onCall(async (callReq) => {
   const reqRef = db.doc(`requests/${requestId}`)
   const paymentRef = db.collection('payments').doc()
 
-  const { amount, currency, providerId, commissionPercent } = await db.runTransaction(async (tx) => {
+  const { amount, currency } = await db.runTransaction(async (tx) => {
     const reqSnap = await tx.get(reqRef)
     if (!reqSnap.exists) throw new HttpsError('not-found', 'Request not found.')
-    const reqData = reqSnap.data()
+    const reqData = { ...reqSnap.data() }
 
     if (reqData.consumerId !== uid) {
       throw new HttpsError('permission-denied', 'Only the consumer on this request can pay.')
+    }
+
+    // An attempt still "processing" blocks a new one until it times out;
+    // after that it's expired and the request rolls back so this call can
+    // start over. (Queried rather than read from pendingPaymentId so
+    // requests that got stuck before that field existed are covered too.)
+    const updates = {}
+    const expired = []
+    if (reqData.paymentStatus?.endsWith('_pending')) {
+      const pendingSnap = await tx.get(
+        db.collection('payments').where('requestId', '==', requestId).where('status', '==', 'pending'),
+      )
+      const now = Date.now()
+      const live = pendingSnap.docs.filter((d) => now - (d.data().createdAt?.toMillis?.() ?? 0) < PAYMENT_TIMEOUT_MS)
+      if (live.length) {
+        const waitMin = Math.ceil((PAYMENT_TIMEOUT_MS - (now - live[0].data().createdAt.toMillis())) / 60000)
+        throw new HttpsError('failed-precondition',
+          `A payment for this job is still processing. If you closed the payment page, you can try again in ${waitMin} minute${waitMin === 1 ? '' : 's'}.`)
+      }
+      expired.push(...pendingSnap.docs)
+      const lastType = pendingSnap.docs[0]?.data().type
+      reqData.paymentStatus = STATUS_BEFORE[lastType] ?? (reqData.paymentStatus === 'balance_pending' ? 'deposit_paid' : 'unpaid')
+      if (reqData.paymentStatus === 'unpaid') reqData.paymentPlan = null
     }
     if (typeof reqData.price !== 'number') {
       throw new HttpsError('failed-precondition', 'This request has no price set yet.')
     }
 
     let { depositAmount, balanceAmount } = reqData
-    const updates = {}
     // Split is computed once per request and then reused for both legs, so
     // an admin changing the platform rate mid-booking can't shift what a
     // request already in flight owes.
@@ -153,25 +187,45 @@ exports.createPaymentSession = onCall(async (callReq) => {
         throw new HttpsError('failed-precondition', 'A payment has already been started or completed for this job — pay the balance instead.')
       }
       updates.paymentStatus = 'full_pending'
-      // Lets both sides' views show one full payment rather than a
-      // deposit + balance that never happened.
-      updates.paymentPlan = 'full'
     }
+    // 'full' lets both sides' views show one payment rather than a
+    // deposit + balance that never happened.
+    updates.paymentPlan = type === 'full' ? 'full' : (reqData.paymentPlan ?? FieldValue.delete())
+    updates.pendingPaymentId = paymentRef.id
+    updates.paymentStartedAt = FieldValue.serverTimestamp()
 
+    // The payment doc is written here, in the same transaction that marks
+    // the request as processing, so a pending request always has a payment
+    // to time out (see the expiry check above).
+    const amount = type === 'deposit' ? depositAmount : type === 'balance' ? balanceAmount : reqData.price
+    const commissionAmount = roundMoney((amount * commissionPercent) / 100)
+    tx.set(paymentRef, {
+      requestId,
+      consumerId: uid,
+      providerId: reqData.providerId,
+      type,
+      pluginId,
+      amount,
+      currency: reqData.currency || 'GYD',
+      commissionPercent,
+      commissionAmount,
+      providerAmount: roundMoney(amount - commissionAmount),
+      status: 'pending',
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    })
+
+    for (const d of expired) {
+      tx.update(d.ref, { status: 'expired', expiredAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() })
+    }
     tx.update(reqRef, updates)
 
-    return {
-      amount: type === 'deposit' ? depositAmount : type === 'balance' ? balanceAmount : reqData.price,
-      currency: reqData.currency || 'GYD',
-      providerId: reqData.providerId,
-      commissionPercent,
-    }
+    return { amount, currency: reqData.currency || 'GYD' }
   })
 
-  const commissionAmount = roundMoney((amount * commissionPercent) / 100)
-  const providerAmount = roundMoney(amount - commissionAmount)
-
-  const session = await plugin.createSession({
+  let session
+  try {
+    session = await plugin.createSession({
     paymentId: paymentRef.id,
     amount,
     currency,
@@ -182,17 +236,17 @@ exports.createPaymentSession = onCall(async (callReq) => {
     // don't need a browser round-trip (Test) just ignore these.
     returnUrl: `${FUNCTIONS_BASE_URL}/${pluginId}Return?paymentId=${paymentRef.id}`,
     cancelUrl: `${FUNCTIONS_BASE_URL}/${pluginId}Cancel?paymentId=${paymentRef.id}`,
-  })
+    })
+  } catch (err) {
+    // The provider's checkout couldn't even be opened — undo straight away
+    // rather than leaving the request "processing" until it times out.
+    console.error(`createSession failed for ${pluginId}`, err)
+    await applyPaymentOutcome(paymentRef, 'failed')
+    throw new HttpsError('unavailable', 'Couldn’t open the payment page. Please try again.')
+  }
 
-  await paymentRef.set({
-    requestId,
-    consumerId: uid,
-    providerId,
-    type,
-    pluginId,
+  await paymentRef.update({
     mode: session.mode ?? 'sandbox',
-    amount,
-    currency,
     // Set only by plugins that must convert to a currency they actually
     // support (PayPal doesn't support GYD) — the consumer's real charge,
     // distinct from the GYD-denominated amount/commission bookkeeping
@@ -200,13 +254,8 @@ exports.createPaymentSession = onCall(async (callReq) => {
     chargedAmount: session.chargedAmount ?? null,
     chargedCurrency: session.chargedCurrency ?? null,
     fxRate: session.fxRate ?? null,
-    commissionPercent,
-    commissionAmount,
-    providerAmount,
-    status: 'pending',
     externalSessionId: session.externalSessionId ?? null,
     redirectUrl: session.redirectUrl,
-    createdAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp(),
   })
 
