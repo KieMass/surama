@@ -24,28 +24,44 @@ const PLUGIN_LABELS = {
 // sandbox mode only for accounts an admin has marked as payment testers.
 // createPaymentSession enforces the same thing, so this list is only about
 // not offering buttons that would be refused.
+//
+// If the list can't be fetched (offline, a blocker stopping the request,
+// a server error) that's reported as `error` rather than as an empty list,
+// so the page doesn't wrongly tell people online payment isn't available.
 export function usePaymentMethods(uid) {
-  const [state, setState] = useState({ uid: null, methods: [] })
+  const [state, setState] = useState({ key: null, methods: [], error: null })
+  const [attempt, setAttempt] = useState(0)
+  const key = `${uid}:${attempt}`
 
   useEffect(() => {
     if (!uid) return
     let cancelled = false
-    httpsCallable(functions, 'listPaymentMethods')()
-      .then(({ data }) => data, () => [])
-      .then((list) => {
+    httpsCallable(functions, 'listPaymentMethods')().then(
+      ({ data }) => {
         if (cancelled) return
         setState({
-          uid,
-          methods: list.map((m) => ({
+          key,
+          error: null,
+          methods: data.map((m) => ({
             ...m,
             label: `${PLUGIN_LABELS[m.id] ?? m.id}${m.mode === 'sandbox' && m.id !== 'test' ? ' (sandbox — testers only)' : ''}`,
           })),
         })
-      })
+      },
+      (err) => {
+        console.error('Could not load payment methods:', err)
+        if (!cancelled) setState({ key, methods: [], error: err })
+      },
+    )
     return () => { cancelled = true }
-  }, [uid])
+  }, [uid, key])
 
-  return { methods: state.methods, loading: !!uid && state.uid !== uid }
+  return {
+    methods: state.methods,
+    loading: !!uid && state.key !== key,
+    error: state.key === key ? state.error : null,
+    retry: () => setAttempt((n) => n + 1),
+  }
 }
 
 // Starts a payment session for one leg of a request ('deposit' or

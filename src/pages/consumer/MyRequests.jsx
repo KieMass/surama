@@ -56,12 +56,19 @@ function timeUntilAutoConfirm(completionRequestedAt) {
 export default function MyRequests() {
   const { user, userDoc } = useAuth()
   const navigate = useNavigate()
-  const { methods: payMethods, loading: payMethodsLoading } = usePaymentMethods(user?.uid)
+  const { methods: payMethods, loading: payMethodsLoading, error: payMethodsError, retry: retryPayMethods } = usePaymentMethods(user?.uid)
   // No online payment method open to this user yet (e.g. only sandbox ones
   // exist and they aren't a payment tester) — bookings still work; payment
-  // is arranged with the provider directly.
+  // is arranged with the provider directly. Not the same as failing to
+  // load the list, which gets its own message and a retry.
   const canPayOnline = payMethods.length > 0
-  const payOffline = !payMethodsLoading && !canPayOnline
+  const payOffline = !payMethodsLoading && !payMethodsError && !canPayOnline
+  const payMethodsFailed = (
+    <p className="text-xs text-red-600 text-center">
+      Couldn’t load payment options.{' '}
+      <button type="button" onClick={retryPayMethods} className="font-semibold underline">Try again</button>
+    </p>
+  )
   const { inboxCount } = useNotifications()
   const [requests, setRequests] = useState([])
   const [loading, setLoading] = useState(true)
@@ -267,6 +274,7 @@ export default function MyRequests() {
     const type = status === 'deposit_paid' || status === 'balance_pending' ? 'balance' : 'full'
     const amount = type === 'balance' ? r.balanceAmount : r.price
     if (payMethodsLoading) return null
+    if (payMethodsError) return payMethodsFailed
     if (!canPayOnline) {
       return (
         <p className="text-xs text-gray-500 text-center">
@@ -456,6 +464,8 @@ export default function MyRequests() {
                         Deposit paid ✅<br />The provider is on the job.
                       </div>
                     )}
+
+                    {r.status === REQUEST_STATUS.ACCEPTED && r.paymentStatus !== 'deposit_paid' && payMethodsError && payMethodsFailed}
 
                     {r.status === REQUEST_STATUS.ACCEPTED && r.paymentStatus !== 'deposit_paid' && payOffline && (
                       <p className="text-xs text-gray-500 bg-gray-50 border border-gray-100 rounded-lg px-3 py-2 max-w-[200px] text-right">
