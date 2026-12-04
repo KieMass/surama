@@ -18,14 +18,15 @@ service cloud.firestore {
           && !("depositAmount"  in after.diff(before).affectedKeys())
           && !("balanceAmount"  in after.diff(before).affectedKeys())
           && !("depositPercent" in after.diff(before).affectedKeys())
-          && !("commissionPercent" in after.diff(before).affectedKeys());
+          && !("commissionPercent" in after.diff(before).affectedKeys())
+          && !("paymentPlan" in after.diff(before).affectedKeys());
     }
 
     // Same fields, checked at create time: otherwise a consumer could
     // create a request that already says paymentStatus: 'paid', or lock in
     // a 0% commission / 0 deposit before the first payment ever starts.
     function noPaymentFields(data) {
-      return !data.keys().hasAny(['paymentStatus', 'depositAmount', 'balanceAmount', 'depositPercent', 'commissionPercent']);
+      return !data.keys().hasAny(['paymentStatus', 'depositAmount', 'balanceAmount', 'depositPercent', 'commissionPercent', 'paymentPlan']);
     }
 
     // ── Users ──────────────────────────────────────────────────────────────

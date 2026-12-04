@@ -239,6 +239,41 @@ export default function MyRequests() {
     }
   }
 
+  // What to pay once the job is marked complete. Normally the balance, but
+  // the provider can mark a job complete before the deposit is paid — then
+  // the whole price is due in one payment.
+  const renderCompletionPayment = (r) => {
+    const status = r.paymentStatus || 'unpaid'
+    if (status === 'paid') {
+      return <p className="text-xs font-semibold text-emerald-700 text-center">Paid in full ✅</p>
+    }
+    if (status === 'balance_pending' || status === 'full_pending' || status === 'deposit_pending') {
+      return <p className="text-xs text-purple-500 text-center">Payment processing…</p>
+    }
+    const type = status === 'deposit_paid' ? 'balance' : 'full'
+    const amount = type === 'balance' ? r.balanceAmount : r.price
+    if (payMethodsLoading) return null
+    if (!canPayOnline) {
+      return (
+        <p className="text-xs text-gray-500 text-center">
+          Online payment isn’t available yet — arrange the {type === 'balance' ? 'balance' : 'payment'} ({r.currency} {amount?.toLocaleString()}) with the provider.
+        </p>
+      )
+    }
+    return (
+      <div>
+        <button
+          onClick={() => startPayment(r, type)}
+          disabled={payingId === r.id}
+          className="w-full text-sm font-bold text-white py-2.5 rounded-xl transition-colors disabled:opacity-50 shadow-sm bg-primary-600 hover:bg-primary-700"
+        >
+          {payingId === r.id ? 'Starting…' : `💳 ${type === 'balance' ? 'Pay balance' : 'Pay in full'} (${r.currency} ${amount?.toLocaleString()})`}
+        </button>
+        {payError[r.id] && <p className="text-[11px] text-red-500 mt-1 text-center">{payError[r.id]}</p>}
+      </div>
+    )
+  }
+
   const openReviewForm = (r) => {
     const existing = reviewMap.get(r.id)
     setReviewRating(existing?.rating ?? 5)
@@ -571,24 +606,7 @@ export default function MyRequests() {
                           Auto-confirms in {timeUntilAutoConfirm(r.completionRequestedAt)} if you take no action.
                         </p>
                       </div>
-                      {r.paymentStatus === 'deposit_paid' && canPayOnline && (
-                        <div>
-                          <button
-                            onClick={() => startPayment(r, 'balance')}
-                            disabled={payingId === r.id}
-                            className="w-full text-sm font-bold text-white py-2.5 rounded-xl transition-colors disabled:opacity-50 shadow-sm bg-primary-600 hover:bg-primary-700"
-                          >
-                            {payingId === r.id ? 'Starting…' : `💳 Pay balance (${r.currency} ${r.balanceAmount?.toLocaleString()})`}
-                          </button>
-                          {payError[r.id] && <p className="text-[11px] text-red-500 mt-1">{payError[r.id]}</p>}
-                        </div>
-                      )}
-                      {r.paymentStatus === 'balance_pending' && (
-                        <p className="text-xs text-purple-500 text-center">Balance payment processing…</p>
-                      )}
-                      {r.paymentStatus === 'paid' && (
-                        <p className="text-xs font-semibold text-emerald-700 text-center">Paid in full ✅</p>
-                      )}
+                      {renderCompletionPayment(r)}
                       <div className="flex gap-2">
                         <button
                           onClick={() => handleDispute(r)}
@@ -609,17 +627,10 @@ export default function MyRequests() {
                   </div>
                 )}
 
-                {/* Completed but balance still owed (e.g. auto-confirmed before paying) */}
-                {r.status === REQUEST_STATUS.COMPLETED && r.paymentStatus === 'deposit_paid' && canPayOnline && (
+                {/* Completed but not yet fully paid (e.g. auto-confirmed before paying) */}
+                {r.status === REQUEST_STATUS.COMPLETED && r.paymentStatus !== 'paid' && (
                   <div className="mt-4 pt-4 border-t border-gray-100">
-                    <button
-                      onClick={() => startPayment(r, 'balance')}
-                      disabled={payingId === r.id}
-                      className="w-full text-sm font-bold text-white py-2.5 rounded-xl transition-colors disabled:opacity-50 shadow-sm bg-primary-600 hover:bg-primary-700"
-                    >
-                      {payingId === r.id ? 'Starting…' : `💳 Pay balance (${r.currency} ${r.balanceAmount?.toLocaleString()})`}
-                    </button>
-                    {payError[r.id] && <p className="text-[11px] text-red-500 mt-1 text-center">{payError[r.id]}</p>}
+                    {renderCompletionPayment(r)}
                   </div>
                 )}
 
@@ -735,7 +746,7 @@ export default function MyRequests() {
           <div className="bg-white rounded-2xl shadow-xl max-w-sm w-full p-6">
             <h3 className="text-lg font-bold text-gray-900 mb-1">Choose a payment method</h3>
             <p className="text-sm text-gray-500 mb-4">
-              {payPicker.type === 'deposit' ? 'Paying the deposit' : 'Paying the balance'} for "{payPicker.r.serviceTitle}"
+              {{ deposit: 'Paying the deposit', balance: 'Paying the balance', full: 'Paying in full' }[payPicker.type]} for "{payPicker.r.serviceTitle}"
             </p>
             <div className="space-y-2">
               {payMethods.map((p) => (

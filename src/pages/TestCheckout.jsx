@@ -4,7 +4,7 @@ import { FlaskConical } from 'lucide-react'
 import { asset } from '../lib/asset'
 import { getPayment, confirmTestPayment } from '../lib/payments'
 
-const TYPE_LABEL = { deposit: 'Deposit', balance: 'Balance' }
+const TYPE_LABEL = { deposit: 'Deposit', balance: 'Balance', full: 'Full' }
 
 export default function TestCheckout() {
   const { paymentId } = useParams()

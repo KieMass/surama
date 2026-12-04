@@ -8,6 +8,7 @@ export const PAYMENT_STATUS_LABEL = {
   deposit_pending: 'Deposit processing…',
   deposit_paid: 'Deposit paid',
   balance_pending: 'Balance processing…',
+  full_pending: 'Payment processing…',
   paid: 'Paid in full',
 }
 

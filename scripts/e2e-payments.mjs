@@ -46,6 +46,30 @@ async function pay(requestId, type, outcome) {
   return data.paymentId
 }
 
+// ── Full payment (job marked complete without a deposit) ────────────────────
+await signInAs('consumer')
+await expectError('the balance cannot be paid without a deposit',
+  createPaymentSession({ requestId: 'test-req-full', type: 'balance', pluginId: 'test' }), 'functions/failed-precondition')
+await expectError('the full price cannot be paid before the job is marked complete',
+  createPaymentSession({ requestId: 'test-req-deposit', type: 'full', pluginId: 'test' }), 'functions/failed-precondition')
+
+await pay('test-req-full', 'full', 'cancelled')
+{
+  const req = await read('requests/test-req-full')
+  check('cancelled full payment rolls back to unpaid', req.paymentStatus === 'unpaid' && req.paymentPlan === undefined,
+    `${req.paymentStatus} / ${req.paymentPlan}`)
+}
+{
+  const paymentId = await pay('test-req-full', 'full', 'succeeded')
+  const payment = await read(`payments/${paymentId}`)
+  check('full payment charges the whole price', payment.amount === 20000 && payment.commissionAmount === 2000,
+    `${payment.amount} / ${payment.commissionAmount}`)
+  const req = await read('requests/test-req-full')
+  check('request is paid in full in one payment', req.paymentStatus === 'paid' && req.paymentPlan === 'full',
+    `${req.paymentStatus} / ${req.paymentPlan}`)
+}
+await signOut(auth)
+
 // ── Deposit leg ────────────────────────────────────────────────────────────
 await signInAs('consumer')
 
@@ -81,6 +105,9 @@ check('failed balance payment rolls back to deposit_paid',
 await pay('test-req-balance', 'balance', 'cancelled')
 check('cancelled balance payment rolls back to deposit_paid',
   (await read('requests/test-req-balance')).paymentStatus === 'deposit_paid')
+
+await expectError('the full price cannot be paid once the deposit is paid',
+  createPaymentSession({ requestId: 'test-req-balance', type: 'full', pluginId: 'test' }), 'functions/failed-precondition')
 
 const balancePaymentId = await pay('test-req-balance', 'balance', 'succeeded')
 check('balance payment charges the remaining 75%', (await read(`payments/${balancePaymentId}`)).amount === 15000)

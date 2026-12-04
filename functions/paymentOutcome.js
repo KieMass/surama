@@ -31,7 +31,11 @@ async function applyPaymentOutcome(paymentRef, outcome) {
     } else {
       // Failed/cancelled — fall back to the state before this attempt so
       // the consumer can retry.
-      tx.update(reqRef, { paymentStatus: payment.type === 'deposit' ? 'unpaid' : 'deposit_paid' })
+      const before = { deposit: 'unpaid', balance: 'deposit_paid', full: 'unpaid' }[payment.type]
+      tx.update(reqRef, {
+        paymentStatus: before,
+        ...(payment.type === 'full' ? { paymentPlan: FieldValue.delete() } : {}),
+      })
     }
 
     return true

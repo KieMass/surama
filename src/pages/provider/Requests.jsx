@@ -144,13 +144,19 @@ function JobDetailPanel({ r, onStatusChange, onRequestCompletion, onPricePropose
             <div>
               <p className="text-xs font-bold text-gray-400 uppercase tracking-wide mb-1">Payment</p>
               <div className="flex flex-wrap gap-3 text-sm">
-                {r.depositAmount != null && (
+                {r.paymentPlan === 'full' && (
+                  <span className={r.paymentStatus === 'full_pending' ? 'text-amber-600' : 'text-emerald-600 font-semibold'}>
+                    Full payment {r.currency} {r.price?.toLocaleString()}
+                    {r.paymentStatus === 'full_pending' ? ' · processing' : ' · paid ✅'}
+                  </span>
+                )}
+                {r.paymentPlan !== 'full' && r.depositAmount != null && (
                   <span className={r.paymentStatus === 'deposit_pending' ? 'text-amber-600' : 'text-emerald-600 font-semibold'}>
                     Deposit {r.currency} {r.depositAmount.toLocaleString()}
                     {r.paymentStatus === 'deposit_pending' ? ' · processing' : ' · paid ✅'}
                   </span>
                 )}
-                {['balance_pending', 'paid'].includes(r.paymentStatus) && r.balanceAmount != null && (
+                {r.paymentPlan !== 'full' && ['balance_pending', 'paid'].includes(r.paymentStatus) && r.balanceAmount != null && (
                   <span className={r.paymentStatus === 'balance_pending' ? 'text-amber-600' : 'text-emerald-600 font-semibold'}>
                     Balance {r.currency} {r.balanceAmount.toLocaleString()}
                     {r.paymentStatus === 'balance_pending' ? ' · processing' : ' · paid ✅'}

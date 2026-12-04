@@ -77,7 +77,14 @@ const REQUESTS = {
     commissionPercent: 10,
     completionRequestedAt: FieldValue.serverTimestamp(),
   },
-  // Same stage — the e2e suite pays its balance after raising the
+  // Marked complete before the deposit was ever paid — the whole price is
+  // due in one payment.
+  'test-req-full': {
+    status: 'pending_completion',
+    paymentStatus: 'unpaid',
+    completionRequestedAt: FieldValue.serverTimestamp(),
+  },
+  // Same stage as test-req-balance — the e2e suite pays its balance after raising the
   // commission, to check the job keeps the 10% it was locked at.
   'test-req-locked': {
     status: 'pending_completion',

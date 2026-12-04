@@ -66,7 +66,11 @@ exports.listPaymentMethods = onCall(async (callReq) => {
   return ids.map((id) => ({ id, mode: PLUGINS[id].status().mode }))
 })
 
-// Creates a payment session for one leg (deposit or balance) of a request.
+// Creates a payment session for one leg of a request: 'deposit' (once the
+// provider accepts), 'balance' (once the job is marked complete and the
+// deposit is paid), or 'full' (the whole price at once — for a job marked
+// complete without the deposit ever being paid, which the provider is free
+// to do).
 // Reads + validates + stakes out the request's payment state inside a
 // transaction so two concurrent calls can't both start a payment for the
 // same leg. The actual session (and its redirect, and any currency
@@ -77,7 +81,7 @@ exports.createPaymentSession = onCall(async (callReq) => {
   if (!uid) throw new HttpsError('unauthenticated', 'Sign in required.')
 
   const { requestId, type, pluginId } = callReq.data || {}
-  if (!requestId || !['deposit', 'balance'].includes(type) || !pluginId) {
+  if (!requestId || !['deposit', 'balance', 'full'].includes(type) || !pluginId) {
     throw new HttpsError('invalid-argument', 'requestId, type, and pluginId are required.')
   }
   const plugin = PLUGINS[pluginId]
@@ -133,7 +137,7 @@ exports.createPaymentSession = onCall(async (callReq) => {
         throw new HttpsError('failed-precondition', 'A deposit payment has already been started or completed.')
       }
       updates.paymentStatus = 'deposit_pending'
-    } else {
+    } else if (type === 'balance') {
       if (!['pending_completion', 'completed'].includes(reqData.status)) {
         throw new HttpsError('failed-precondition', 'The job needs to be marked complete before the balance can be paid.')
       }
@@ -141,12 +145,23 @@ exports.createPaymentSession = onCall(async (callReq) => {
         throw new HttpsError('failed-precondition', 'The deposit must be paid before the balance.')
       }
       updates.paymentStatus = 'balance_pending'
+    } else {
+      if (!['pending_completion', 'completed'].includes(reqData.status)) {
+        throw new HttpsError('failed-precondition', 'The job needs to be marked complete before it can be paid in full.')
+      }
+      if (reqData.paymentStatus && reqData.paymentStatus !== 'unpaid') {
+        throw new HttpsError('failed-precondition', 'A payment has already been started or completed for this job — pay the balance instead.')
+      }
+      updates.paymentStatus = 'full_pending'
+      // Lets both sides' views show one full payment rather than a
+      // deposit + balance that never happened.
+      updates.paymentPlan = 'full'
     }
 
     tx.update(reqRef, updates)
 
     return {
-      amount: type === 'deposit' ? depositAmount : balanceAmount,
+      amount: type === 'deposit' ? depositAmount : type === 'balance' ? balanceAmount : reqData.price,
       currency: reqData.currency || 'GYD',
       providerId: reqData.providerId,
       commissionPercent,
